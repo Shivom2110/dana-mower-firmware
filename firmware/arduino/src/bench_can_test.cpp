@@ -138,8 +138,9 @@ void printRx(uint32_t id, const uint8_t* data, uint8_t len) {
 
 void requestAll(bool run, int16_t rpm) {
   for (uint8_t k = 0; k < tm4Bus.count(); k++) {
-    if (tm4Bus.inverter(k).config().role != InverterRole::DECK)
-      tm4Bus.inverter(k).request(run, rpm);
+    const InverterConfig& cfg = tm4Bus.inverter(k).config();
+    if (cfg.role != InverterRole::DECK)
+      tm4Bus.inverter(k).request(run, rpm * cfg.direction);
   }
 }
 

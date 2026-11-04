@@ -30,7 +30,7 @@ static const InverterConfig TM4_INVERTERS[] = {
 
   // INV3 — left drive wheel, Slave ID 4. Configured SmartView; RPDO IDs confirmed 2026-11-01.
   {"INV3 drive L", InverterRole::DRIVE_LEFT, true, 4,
-   {0x204, 0x304, 0x404, 0x504}, 0x184, 0x384, 0x484, +1},
+   {0x204, 0x304, 0x404, 0x504}, 0x184, 0x384, 0x484, -1},
 
   // INV4 — right drive wheel, Slave ID 5. Configured SmartView (Inverter_4_Wheel.clon).
   {"INV4 drive R", InverterRole::DRIVE_RIGHT, true, 5,
