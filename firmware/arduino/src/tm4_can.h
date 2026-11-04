@@ -51,8 +51,10 @@ public:
   // Keep transmitting while inverters are powered — 100 ms RPDO timeout will fault them.
   void setTransmit(bool on, uint32_t nowMs);
   bool transmitting() const { return _transmit; }
-  // true → RPDO1 requests Power Ready Direct (mains=8); false → Startup (mains=1).
+  // true → staged 2→4→6 power-up for all present inverters independently.
   void setPowerRequest(bool on) { _powerRequest = on; }
+  // Send CAN alarm-reset sequence to all present inverters (bench tool use).
+  bool resetAll();
 
   bool healthy() const { return _healthy; }
   uint8_t count() const { return TM4_INVERTER_COUNT; }
@@ -74,6 +76,7 @@ private:
   bool _transmit = false;
   bool _powerRequest = false;
   bool _healthy = false;
+  uint8_t _firstPresentIdx = 0xFF;
   uint8_t _consecutiveTxErrors = 0;
   uint32_t _rxCount = 0;
   uint32_t _txCount = 0;

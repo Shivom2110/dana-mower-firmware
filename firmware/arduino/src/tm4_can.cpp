@@ -111,6 +111,10 @@ bool Tm4Inverter::healthy(uint32_t nowMs) const {
 
 bool Tm4Can::begin(uint32_t nowMs) {
   for (uint8_t i = 0; i < TM4_INVERTER_COUNT; i++) _inv[i].init(&TM4_INVERTERS[i]);
+  _firstPresentIdx = 0xFF;
+  for (uint8_t i = 0; i < TM4_INVERTER_COUNT; i++) {
+    if (TM4_INVERTERS[i].present) { _firstPresentIdx = i; break; }
+  }
   _healthy = false;
   // GIGA CAN object = FDCAN2 on CANRX/CANTX header (D93/D94). SmartView: 250K.
   _busStarted = CAN.begin(CanBitRate::BR_250k);
@@ -201,14 +205,34 @@ void Tm4Can::update(uint32_t nowMs) {
       if ((int32_t)(nowMs - _syncNextMs) >= 0) _syncNextMs = nowMs + TM4_SYNC_PERIOD_MS;
     }
 
-    const uint8_t mains = _powerRequest ? tm4::MAINS_REQ_POWER_READY_DIRECT : tm4::MAINS_REQ_STARTUP;
+    // Staged 2→4→6 sequence for shared KM1 contactor (manual multi-inverter procedure).
+    // Each inverter advances independently based on its own reported mains state.
+    // INV2 owns K1-25/K1-26 and physically closes KM1 when it reaches mains=6.
     for (uint8_t k = 0; k < TM4_INVERTER_COUNT; k++) {
       Tm4Inverter& inv = _inv[k];
       if (!inv.config().present) continue;
+      uint8_t mainsReq;
+      if (!_powerRequest) {
+        mainsReq = tm4::MAINS_REQ_STARTUP;
+      } else {
+        switch (inv.status().mainsState) {
+          case tm4::MAINS_STARTUP:
+            mainsReq = tm4::MAINS_REQ_MAINS_CHECK; break;
+          case tm4::MAINS_MAINS_CHECK:
+          case tm4::MAINS_MAINS_OK:
+            mainsReq = tm4::MAINS_REQ_PRE_CHARGE; break;
+          case tm4::MAINS_PRE_CHARGING:
+          case tm4::MAINS_PRE_CHARGE_DONE:
+          case tm4::MAINS_POWER_READY:
+            mainsReq = tm4::MAINS_REQ_POWER_READY; break;
+          default:
+            mainsReq = tm4::MAINS_REQ_STARTUP; break;
+        }
+      }
       for (uint8_t i = 0; i < 4; i++) {
         if ((int32_t)(nowMs - inv.nextTxMs[i]) < 0) continue;
         uint8_t data[8];
-        inv.encodeRpdo(i, mains, data);
+        inv.encodeRpdo(i, mainsReq, data);
         send(inv.config().rpdo[i], data);
         inv.nextTxMs[i] += TM4_RPDO_PERIOD_MS;
         if ((int32_t)(nowMs - inv.nextTxMs[i]) >= 0) inv.nextTxMs[i] = nowMs + TM4_RPDO_PERIOD_MS;
@@ -217,6 +241,7 @@ void Tm4Can::update(uint32_t nowMs) {
   }
 
   bool all = _consecutiveTxErrors < MAX_CONSECUTIVE_TX_ERRORS;
+
   bool any = false;
   for (uint8_t k = 0; k < TM4_INVERTER_COUNT; k++) {
     if (!_inv[k].config().present) continue;
@@ -224,4 +249,19 @@ void Tm4Can::update(uint32_t nowMs) {
     all = all && _inv[k].healthy(nowMs);
   }
   _healthy = any && all;
+}
+
+bool Tm4Can::resetAll() {
+  // Manual alarm-reset sequence: RPDO1 BYTE1 BIT5=1,BIT6=0, then within 1 s BIT5=0,BIT6=1.
+  uint8_t d1[8] = {}, d2[8] = {};
+  d1[0] = tm4::MAINS_REQ_STARTUP;  d1[1] = 0x20;  // BIT5=1
+  d2[0] = tm4::MAINS_REQ_STARTUP;  d2[1] = 0x40;  // BIT6=1
+  for (uint8_t k = 0; k < TM4_INVERTER_COUNT; k++) {
+    if (TM4_INVERTERS[k].present) send(TM4_INVERTERS[k].rpdo[0], d1);
+  }
+  delay(200);
+  for (uint8_t k = 0; k < TM4_INVERTER_COUNT; k++) {
+    if (TM4_INVERTERS[k].present) send(TM4_INVERTERS[k].rpdo[0], d2);
+  }
+  return true;
 }

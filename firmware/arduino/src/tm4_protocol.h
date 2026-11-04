@@ -11,16 +11,23 @@ namespace tm4 {
 
 // RPDO1 byte 0: Request_for_Mains_State.
 enum MainsRequest : uint8_t {
-  MAINS_REQ_STARTUP = 1,             // return to STARTUP from any state
-  MAINS_REQ_POWER_READY_DIRECT = 8,  // proven on the bench by V2_CAN_Test.py
+  MAINS_REQ_STARTUP      = 1,  // return to STARTUP / hold
+  MAINS_REQ_MAINS_CHECK  = 2,  // step 1 of staged sequence
+  MAINS_REQ_PRE_CHARGE   = 4,  // step 2: charge bus caps
+  MAINS_REQ_POWER_READY  = 6,  // step 3: close main contactor
+  MAINS_REQ_POWER_READY_DIRECT = 8,  // single-controller only — do NOT use with shared contactor
 };
 
 // TPDO1 byte 0: MainsState.
 enum MainsState : uint8_t {
-  MAINS_UNKNOWN = 0,
-  MAINS_STARTUP = 1,
-  MAINS_POWER_READY = 6,
-  MAINS_ALARMED = 7,  // power stage locked; only a key cycle resets it
+  MAINS_UNKNOWN        = 0,
+  MAINS_STARTUP        = 1,
+  MAINS_MAINS_CHECK    = 2,
+  MAINS_MAINS_OK       = 3,
+  MAINS_PRE_CHARGING   = 4,
+  MAINS_PRE_CHARGE_DONE = 5,
+  MAINS_POWER_READY    = 6,
+  MAINS_ALARMED        = 7,  // power stage locked; key-switch cycle ONLY clears this (manual p.5)
 };
 
 // TPDO3 bits 61..63: Fault_Level.
@@ -92,6 +99,8 @@ inline void encodeRpdo3(uint8_t d[8]) {
   memset(d, 0, 8);
 }
 
+// DBC signal names vs comments are SWAPPED: Batt_Chg_Curr_Limit comment says "discharge"
+// and vice versa. We follow the signal names (bytes 0-1 = charge, bytes 2-3 = discharge).
 inline void encodeRpdo4(uint8_t d[8], uint16_t chargeLimitA, uint16_t dischargeLimitA) {
   memset(d, 0, 8);
   put16(&d[0], chargeLimitA);

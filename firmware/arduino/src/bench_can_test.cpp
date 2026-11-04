@@ -3,10 +3,11 @@
 //
 // Serial commands (115200 baud):
 //   s        start RPDO1-4 streaming, motors OFF
-//   p        toggle pot-controlled drive (left handle → right wheel)
+//   p        toggle pot-controlled drive (left handle → both wheels)
 //   <rpm>    manually command rpm on all present inverters
 //   x        stop motors (streaming continues)
 //   q        stop motors and streaming
+//   r        CAN fault reset attempt (NOTE: ALARMED state requires key-switch cycle per manual)
 //   v        toggle raw RX printing
 //   d        toggle fast pot ADC reading (10 Hz) for calibration
 //   l        loopback self-test (disconnect from inverter first)
@@ -136,14 +137,17 @@ void printRx(uint32_t id, const uint8_t* data, uint8_t len) {
 }
 
 void requestAll(bool run, int16_t rpm) {
-  for (uint8_t k = 0; k < tm4Bus.count(); k++) tm4Bus.inverter(k).request(run, rpm);
+  for (uint8_t k = 0; k < tm4Bus.count(); k++) {
+    if (tm4Bus.inverter(k).config().role != InverterRole::DECK)
+      tm4Bus.inverter(k).request(run, rpm);
+  }
 }
 
 void handleCommand(const char* cmd, uint32_t now) {
   if (strcmp(cmd, "s") == 0) {
     tm4Bus.setPowerRequest(true);
-    tm4Bus.setTransmit(true, now);
-    Serial.println(tm4Bus.transmitting() ? "RPDO1-RPDO4 streaming every 10 ms, motors OFF."
+    tm4Bus.setTransmit(true, now);  // no-op if already transmitting; fallback if 'q' was used
+    Serial.println(tm4Bus.transmitting() ? "Power-up sequence started (staged 2→4→6)."
                                         : "CAN not started.");
   } else if (strcmp(cmd, "p") == 0) {
     if (!tm4Bus.transmitting()) {
@@ -152,7 +156,7 @@ void handleCommand(const char* cmd, uint32_t now) {
       potControl = !potControl;
       potFiltered = -1.0f;
       if (potControl) {
-        Serial.print("Pot control ON — left handle drives right wheel, max ");
+        Serial.print("Pot control ON — left handle drives both wheels, max ");
         Serial.print(POT_MAX_RPM);
         Serial.println(" rpm. 'p' or 'q' to stop.");
       } else {
@@ -171,6 +175,13 @@ void handleCommand(const char* cmd, uint32_t now) {
     lastPotRpm = 0;
     tm4Bus.setTransmit(false, now);
     Serial.println("Streaming stopped; inverters will time out their RPDOs.");
+  } else if (strcmp(cmd, "r") == 0) {
+    potControl = false;
+    lastPotRpm = 0;
+    requestAll(false, 0);
+    Serial.println("Sending CAN alarm reset to all present inverters (200 ms)...");
+    tm4Bus.resetAll();
+    Serial.println("Reset sent. Type 's' to restart power-up sequence.");
   } else if (strcmp(cmd, "v") == 0) {
     verbose = !verbose;
   } else if (strcmp(cmd, "d") == 0) {
@@ -189,7 +200,7 @@ void handleCommand(const char* cmd, uint32_t now) {
     char* end = nullptr;
     const long rpm = strtol(cmd, &end, 10);
     if (end == cmd || *end != '\0' || rpm < -10000 || rpm > 10000) {
-      Serial.println("Commands: s, p, <rpm>, x, q, v");
+      Serial.println("Commands: s, p, <rpm>, x, q, r, v");
     } else if (!tm4Bus.transmitting()) {
       Serial.println("Start streaming with 's' first.");
     } else {
@@ -268,10 +279,14 @@ void setup() {
 
   Serial.println("Connecting to CAN...");
   const bool started = tm4Bus.begin(millis());
-  tm4Bus.setTransmit(false, millis());
+  // Transmit Req=1 (STARTUP) immediately so inverters receive a master command the
+  // moment they power on. Without this they autonomous-start, fault=43 on bench PSU,
+  // and go ALARMED before 's' is ever pressed.
+  tm4Bus.setPowerRequest(false);
+  tm4Bus.setTransmit(started, millis());
   tm4Bus.onReceive(printRx);
-  Serial.println(started ? "Connected: FDCAN2 @ 250000 bit/s" : "CAN not started.");
-  Serial.println("Commands: s (start), p (pot drive), <rpm>, x (stop), q (stop all), v (raw RX)");
+  Serial.println(started ? "Connected: FDCAN2 @ 250000 bit/s — holding inverters at STARTUP. Type 's' to power up." : "CAN not started.");
+  Serial.println("Commands: s (start), p (pot drive), <rpm>, x (stop), q (stop all), r (reset alarm), v (raw RX)");
 }
 
 void loop() {

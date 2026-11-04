@@ -22,15 +22,15 @@ struct InverterConfig {
 static const InverterConfig TM4_INVERTERS[] = {
   // INV1 — deck blade, Slave ID 2. Configured SmartView 2026-09-16.
   {"INV1 deck", InverterRole::DECK, false, 2,
-   {0x201, 0x301, 0x401, 0x501}, 0x182, 0x382, 0x482, +1},
+   {0x202, 0x302, 0x402, 0x502}, 0x182, 0x382, 0x482, +1},
 
-  // INV2 — deck blade, Slave ID 3. Not configured yet.
-  {"INV2 deck", InverterRole::DECK, false, 3,
-   {0x202, 0x302, 0x402, 0x502}, 0x183, 0x383, 0x483, +1},
+  // INV2 — deck blade, Slave ID 3. Contactor K1-25/K1-26 wired to KM1 — must be present to close it.
+  {"INV2 deck", InverterRole::DECK, true, 3,
+   {0x203, 0x303, 0x403, 0x503}, 0x183, 0x383, 0x483, +1},
 
-  // INV3 — left drive wheel, Slave ID 4. Not configured yet.
-  {"INV3 drive L", InverterRole::DRIVE_LEFT, false, 4,
-   {0x203, 0x303, 0x403, 0x503}, 0x184, 0x384, 0x484, +1},
+  // INV3 — left drive wheel, Slave ID 4. Configured SmartView; RPDO IDs confirmed 2026-11-01.
+  {"INV3 drive L", InverterRole::DRIVE_LEFT, true, 4,
+   {0x204, 0x304, 0x404, 0x504}, 0x184, 0x384, 0x484, +1},
 
   // INV4 — right drive wheel, Slave ID 5. Configured SmartView (Inverter_4_Wheel.clon).
   {"INV4 drive R", InverterRole::DRIVE_RIGHT, true, 5,
@@ -50,9 +50,9 @@ static constexpr uint32_t TM4_SYNC_PERIOD_MS  = 10;
 // Mains request 8 = "Fast Power Ready" (single-controller procedure from manual).
 // For multiple inverters use the staged sequence (2→4→6) to avoid pre-charge faults.
 static constexpr uint16_t TM4_BATT_DISCHARGE_LIMIT_A = 20;
-static constexpr uint16_t TM4_BATT_CHARGE_LIMIT_A    = 0;
+static constexpr uint16_t TM4_BATT_CHARGE_LIMIT_A    = 1;   // 1A not 0: inverter may treat 0 as "no limit" → unlimited regen → high voltage
 static constexpr float    TM4_TORQUE_LIMIT_PCT        = 50.0f;
-static constexpr float    TM4_DROOP_PCT               = 0.0f;  // 25% recommended for smoother speed control
+static constexpr float    TM4_DROOP_PCT               = 25.0f;  // limits regen torque during deceleration, prevents bus voltage spikes
 
 static constexpr int16_t  TM4_DECK_RPM                = 200;
 static constexpr int16_t  TM4_DRIVE_MAX_RPM            = 200;
