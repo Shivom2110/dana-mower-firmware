@@ -5,6 +5,7 @@
 //   s        start RPDO1-4 streaming, motors OFF
 //   p        toggle pot-controlled drive (left handle → both wheels)
 //   <rpm>    manually command rpm on all present inverters
+//   w <l> <r> set left and right drive wheel rpm separately (turning), e.g. "w -240 240"
 //   x        stop motors (streaming continues)
 //   q        stop motors and streaming
 //   r        CAN fault reset attempt (NOTE: ALARMED state requires key-switch cycle per manual)
@@ -144,6 +145,18 @@ void requestAll(bool run, int16_t rpm) {
   }
 }
 
+// Per-wheel request for turning: left/right in the same units as <rpm>
+// (positive = forward); each wheel's cfg.direction still applies. Deck never runs.
+void requestWheels(int16_t left, int16_t right) {
+  for (uint8_t k = 0; k < tm4Bus.count(); k++) {
+    const InverterConfig& cfg = tm4Bus.inverter(k).config();
+    if (cfg.role == InverterRole::DRIVE_LEFT)
+      tm4Bus.inverter(k).request(left != 0, left * cfg.direction);
+    else if (cfg.role == InverterRole::DRIVE_RIGHT)
+      tm4Bus.inverter(k).request(right != 0, right * cfg.direction);
+  }
+}
+
 void handleCommand(const char* cmd, uint32_t now) {
   if (strcmp(cmd, "s") == 0) {
     tm4Bus.setPowerRequest(true);
@@ -183,6 +196,25 @@ void handleCommand(const char* cmd, uint32_t now) {
     Serial.println("Sending CAN alarm reset to all present inverters (200 ms)...");
     tm4Bus.resetAll();
     Serial.println("Reset sent. Type 's' to restart power-up sequence.");
+  } else if (cmd[0] == 'w' && cmd[1] == ' ') {
+    char* end = nullptr;
+    const long l = strtol(cmd + 2, &end, 10);
+    char* end2 = nullptr;
+    const long r = strtol(end, &end2, 10);
+    if (end == cmd + 2 || end2 == end || *end2 != '\0' ||
+        l < -10000 || l > 10000 || r < -10000 || r > 10000) {
+      Serial.println("Usage: w <left rpm> <right rpm>");
+    } else if (!tm4Bus.transmitting()) {
+      Serial.println("Start streaming with 's' first.");
+    } else {
+      potControl = false;
+      requestWheels((int16_t)l, (int16_t)r);
+      Serial.print("Wheel request: L=");
+      Serial.print(l);
+      Serial.print(" R=");
+      Serial.print(r);
+      Serial.println(" rpm");
+    }
   } else if (strcmp(cmd, "v") == 0) {
     verbose = !verbose;
   } else if (strcmp(cmd, "d") == 0) {
@@ -201,7 +233,7 @@ void handleCommand(const char* cmd, uint32_t now) {
     char* end = nullptr;
     const long rpm = strtol(cmd, &end, 10);
     if (end == cmd || *end != '\0' || rpm < -10000 || rpm > 10000) {
-      Serial.println("Commands: s, p, <rpm>, x, q, r, v");
+      Serial.println("Commands: s, p, <rpm>, w <l> <r>, x, q, r, v");
     } else if (!tm4Bus.transmitting()) {
       Serial.println("Start streaming with 's' first.");
     } else {
