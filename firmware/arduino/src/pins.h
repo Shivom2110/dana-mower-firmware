@@ -5,10 +5,11 @@
 // connect 12 V directly to neither pin.
 //
 // Each handle directly commands one drive wheel (skid-steer / zero-turn):
-//   Left handle (A0)  → left wheel inverter  (INV3, DRIVE_LEFT role)
-//   Right handle (A1) → right wheel inverter (INV4, DRIVE_RIGHT role)
-#define PIN_HANDLE_LEFT  A0
-#define PIN_HANDLE_RIGHT A1
+//   Left handle (A1)  → left wheel inverter  (INV3, DRIVE_LEFT role)
+//   Right handle (A0) → right wheel inverter (INV4, DRIVE_RIGHT role)
+// NOTE: physical wiring confirmed 2026-11-29 — A0 and A1 are swapped from initial assumption.
+#define PIN_HANDLE_LEFT  A1
+#define PIN_HANDLE_RIGHT A0
 #define PIN_IGNITION     2
 #define PIN_ESTOP        3
 // Deck (blade) motor switch; same protected 3.3 V conditioning as D2/D3.
@@ -24,9 +25,17 @@
 #define DECK_SWITCH_ACTIVE_HIGH true
 
 // Handle ADC calibration (12-bit, analogReadResolution(12)).
-// Values are ×4 from bench-measured 10-bit readings (neutral=65, fwd=37, rev=97).
-// Verify and update once main firmware is bench-tested with analogReadResolution(12).
-#define HANDLE_ADC_BITS       12
-#define HANDLE_ADC_CENTER    260   // neutral position (≈ 65 × 4)
-#define HANDLE_ADC_DEADBAND   32   // ± counts around neutral (≈ 8 × 4)
-#define HANDLE_ADC_MAX       112   // counts from neutral to full deflection (≈ 28 × 4)
+// 10-bit values measured 2026-11-29; 12-bit = 10-bit × 4.
+// Left handle (A1): forward = increasing ADC.
+// Right handle (A0): forward = decreasing ADC — hal_arduino.cpp negates this reading.
+#define HANDLE_ADC_BITS            12
+
+#define HANDLE_L_ADC_CENTER      4060   // 10-bit neutral 1015 × 4
+#define HANDLE_L_ADC_DEADBAND      12   // 10-bit 3 × 4
+#define HANDLE_L_ADC_FWD_RANGE     32   // 10-bit fwd range 8 × 4 (ADC ceiling limits travel)
+#define HANDLE_L_ADC_REV_RANGE    252   // 10-bit rev range 63 × 4
+
+#define HANDLE_R_ADC_CENTER       700   // 10-bit neutral 175 × 4
+#define HANDLE_R_ADC_DEADBAND      20   // ≈ 5 × 4
+#define HANDLE_R_ADC_FWD_RANGE    120   // 10-bit fwd range 30 × 4
+#define HANDLE_R_ADC_REV_RANGE     64   // 10-bit rev range 16 × 4

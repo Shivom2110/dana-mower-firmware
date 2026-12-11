@@ -251,6 +251,11 @@ void Tm4Can::update(uint32_t nowMs) {
   _healthy = any && all;
 }
 
+void Tm4Can::resetNode(uint8_t nodeId) {
+  const uint8_t nmt[2] = {0x82u, nodeId};
+  sendRaw(0x000, nmt, 2);
+}
+
 bool Tm4Can::resetAll() {
   // Manual alarm-reset sequence: RPDO1 BYTE1 BIT5=1,BIT6=0, then within 1 s BIT5=0,BIT6=1.
   uint8_t d1[8] = {}, d2[8] = {};

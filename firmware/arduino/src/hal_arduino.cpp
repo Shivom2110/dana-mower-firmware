@@ -7,10 +7,10 @@
 namespace {
 Tm4Can tm4Bus;
 
-float normalizeHandle(int raw) {
-  const int centered = raw - HANDLE_ADC_CENTER;
-  if (centered > -HANDLE_ADC_DEADBAND && centered < HANDLE_ADC_DEADBAND) return 0.0f;
-  return clamp((float)centered / (float)HANDLE_ADC_MAX, -1.0f, 1.0f);
+float normalizeHandle(int raw, int center, int deadband, int maxRange) {
+  const int centered = raw - center;
+  if (centered > -deadband && centered < deadband) return 0.0f;
+  return clamp((float)centered / (float)maxRange, -1.0f, 1.0f);
 }
 
 bool readConditionedInput(uint8_t pin, bool activeHigh) {
@@ -56,15 +56,15 @@ void hal_service(uint32_t nowMs) {
   static uint32_t lastPotPrint = 0;
   if (nowMs - lastPotPrint >= 500) {
     lastPotPrint = nowMs;
-    Serial.print("L="); Serial.print(analogRead(PIN_HANDLE_LEFT));
-    Serial.print("  R="); Serial.println(analogRead(PIN_HANDLE_RIGHT));
+    Serial.print("L(A1)="); Serial.print(analogRead(PIN_HANDLE_LEFT));
+    Serial.print("  R(A0)="); Serial.println(analogRead(PIN_HANDLE_RIGHT));
   }
 }
 
 InputSnapshot hal_readInputs() {
   InputSnapshot in;
-  in.leftHandleNorm  = normalizeHandle(analogRead(PIN_HANDLE_LEFT));
-  in.rightHandleNorm = normalizeHandle(analogRead(PIN_HANDLE_RIGHT));
+  in.leftHandleNorm  =  normalizeHandle(analogRead(PIN_HANDLE_LEFT),  HANDLE_L_ADC_CENTER, HANDLE_L_ADC_DEADBAND, HANDLE_L_ADC_FWD_RANGE);
+  in.rightHandleNorm = -normalizeHandle(analogRead(PIN_HANDLE_RIGHT), HANDLE_R_ADC_CENTER, HANDLE_R_ADC_DEADBAND, HANDLE_R_ADC_FWD_RANGE);
   in.ignitionOn = readConditionedInput(PIN_IGNITION, IGNITION_ACTIVE_HIGH);
   in.estopPressed = readConditionedInput(PIN_ESTOP, ESTOP_ACTIVE_LOW);
   in.deckSwitchOn = readConditionedInput(PIN_DECK_SWITCH, DECK_SWITCH_ACTIVE_HIGH);

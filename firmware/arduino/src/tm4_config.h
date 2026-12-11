@@ -21,8 +21,8 @@ struct InverterConfig {
 // TPDO interval 100 ms, RPDO timeout 100 ms, full autonomous startup.
 static const InverterConfig TM4_INVERTERS[] = {
   // INV1 — deck blade, Slave ID 2. Configured SmartView 2026-09-16.
-  {"INV1 deck", InverterRole::DECK, false, 2,
-   {0x202, 0x302, 0x402, 0x502}, 0x182, 0x382, 0x482, +1},
+  {"INV1 deck", InverterRole::DECK, true, 2,
+   {0x201, 0x301, 0x401, 0x501}, 0x182, 0x382, 0x482, +1},
 
   // INV2 — deck blade, Slave ID 3. Contactor K1-25/K1-26 wired to KM1 — must be present to close it.
   {"INV2 deck", InverterRole::DECK, true, 3,

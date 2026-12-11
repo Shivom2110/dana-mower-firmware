@@ -55,6 +55,8 @@ public:
   void setPowerRequest(bool on) { _powerRequest = on; }
   // Send CAN alarm-reset sequence to all present inverters (bench tool use).
   bool resetAll();
+  // Send NMT Reset Communication to a single node without stopping the stream.
+  void resetNode(uint8_t nodeId);
 
   bool healthy() const { return _healthy; }
   uint8_t count() const { return TM4_INVERTER_COUNT; }

@@ -4,9 +4,11 @@
 // Serial commands (115200 baud):
 //   s        start RPDO1-4 streaming, motors OFF
 //   p        toggle pot-controlled drive (left handle → both wheels)
+//   b/B      blade ON at 200 rpm / blade OFF (INV2)
 //   <rpm>    manually command rpm on all present inverters
-//   x        stop motors (streaming continues)
+//   x        stop all motors (streaming continues)
 //   q        stop motors and streaming
+//   i        targeted NMT reset for INV1 only (clears fault=110 without stopping stream)
 //   r        CAN fault reset attempt (NOTE: ALARMED state requires key-switch cycle per manual)
 //   v        toggle raw RX printing
 //   d        toggle fast pot ADC reading (10 Hz) for calibration
@@ -67,7 +69,8 @@ Tm4Can tm4Bus;
 bool verbose    = false;
 bool potControl = false;
 bool fastPot    = false;
-int16_t lastPotRpm = 0;
+int16_t lastPotRpmR = 0;  // right wheel (A0)
+int16_t lastPotRpmL = 0;  // left wheel  (A1)
 uint32_t lastReportMs  = 0;
 uint32_t lastFastPotMs = 0;
 uint32_t lastRxCount   = 0;
@@ -77,51 +80,65 @@ uint8_t lineLen = 0;
 // Handle pot calibration (10-bit ADC on A0, bench env).
 // Forward push = lower ADC; reverse push = higher ADC.
 // Use 'd' command to measure actual values before changing these.
-static constexpr int POT_NEUTRAL   = 378;  // ADC at handle rest/center (measured 2026-10-18: 377-379)
-static constexpr int POT_FWD_RANGE = 55;   // counts from neutral to full-forward (measured 321)
-static constexpr int POT_REV_RANGE = 28;   // counts from neutral to full-reverse (measured 408)
-static constexpr int POT_DEADBAND  = 15;   // dead zone each side of neutral (neutral returns 369-392)
+// Right handle (A0) → right wheel (INV4). Forward = decreasing ADC.
+static constexpr int POT_R_NEUTRAL    = 546;  // resting position observed 2026-11-29 (needs full recal)
+static constexpr int POT_R_FWD_RANGE  =  30;  // placeholder — recalibrate before right wheel test
+static constexpr int POT_R_REV_RANGE  =  16;  // placeholder
+static constexpr int POT_R_DEADBAND   =  10;  // wide deadband until proper recal
+// Left handle (A1) → left wheel (INV3). Forward = increasing ADC.
+static constexpr int POT_L_NEUTRAL    = 1015; // resting position (measured 2026-11-30: 1015-1016)
+static constexpr int POT_L_FWD_RANGE  =   8;  // counts neutral→full-forward (1023-1015; ADC ceiling)
+static constexpr int POT_L_REV_RANGE  =  63;  // counts neutral→full-reverse (1015-952)
+static constexpr int POT_L_DEADBAND   =   6;  // wide: only ADC>=1021 (extreme push) triggers forward
 // Motor rpm (the wheel turns ~30x slower through the gearbox). Below ~200 rpm
 // the inverter cannot hold speed (it hunts 0-110 rpm), so the handle starts at
 // POT_MIN_RPM just past the dead zone and reaches POT_MAX_RPM at full travel.
-static constexpr int16_t POT_MIN_RPM = 200;
-static constexpr int16_t POT_MAX_RPM = 1000; // RPM ceiling — raise after confirming spin
+static constexpr int16_t POT_MIN_RPM  = 200;
+static constexpr int16_t POT_MAX_RPM  = 1000; // RPM ceiling — raise after confirming spin
 // A neutral reading must last this long before the motor is stopped. Brief
 // dips (pot noise near the reverse threshold) otherwise restart the 500 ms
 // stop + PWM handshake over and over, clicking the brake without turning.
 static constexpr uint32_t POT_STOP_DEBOUNCE_MS = 300;
-uint32_t potZeroSinceMs = 0;
 // The raw handle reading spikes by ~25 counts at neutral (seen down to 351
 // at a 378 neutral), enough to cross the forward threshold. Sample every
 // 5 ms and low-pass filter (~50 ms time constant) so spikes cannot command
 // the wheel.
 static constexpr uint32_t POT_SAMPLE_MS = 5;
 static constexpr float POT_FILTER_ALPHA = 0.1f;
-float potFiltered = -1.0f;  // < 0: not primed yet
+float potFilteredR = -1.0f;  // right handle (A0); < 0: not primed yet
+float potFilteredL = -1.0f;  // left  handle (A1)
+uint32_t potZeroSinceMsR = 0;
+uint32_t potZeroSinceMsL = 0;
 uint32_t lastPotSampleMs = 0;
 
 // Hysteresis: once running, the stop threshold is 3 counts wider than the
 // engage threshold, so boundary noise cannot toggle the motor off.
 // Distance d past neutral (beyond the dead zone) -> POT_MIN_RPM..POT_MAX_RPM.
-int16_t scaleRpm(int d, int range) {
-  const int span = max(1, range - POT_DEADBAND);
-  const int over = constrain(d - POT_DEADBAND, 0, span);
+int16_t scaleRpm(int d, int deadband, int range) {
+  const int span = max(1, range - deadband);
+  const int over = constrain(d - deadband, 0, span);
   return (int16_t)(POT_MIN_RPM + (long)(POT_MAX_RPM - POT_MIN_RPM) * over / span);
 }
 
-int16_t potToRpm(int raw, int16_t current) {
-  const int fwdThresh = (current > 0) ? (POT_NEUTRAL - POT_DEADBAND + 3)
-                                       : (POT_NEUTRAL - POT_DEADBAND);
-  const int revThresh = (current < 0) ? (POT_NEUTRAL + POT_DEADBAND - 3)
-                                       : (POT_NEUTRAL + POT_DEADBAND);
-  if (raw < fwdThresh) {
-    const int d = POT_NEUTRAL - raw;
-    return scaleRpm(d, POT_FWD_RANGE);
-  }
-  if (raw > revThresh) {
-    const int d = raw - POT_NEUTRAL;
-    return -scaleRpm(d, POT_REV_RANGE);
-  }
+// Right handle (A0): forward = decreasing ADC.
+int16_t potToRpmR(int raw, int16_t current) {
+  const int fwd = (current > 0) ? (POT_R_NEUTRAL - POT_R_DEADBAND + 3)
+                                : (POT_R_NEUTRAL - POT_R_DEADBAND);
+  const int rev = (current < 0) ? (POT_R_NEUTRAL + POT_R_DEADBAND - 3)
+                                : (POT_R_NEUTRAL + POT_R_DEADBAND);
+  if (raw < fwd) return  scaleRpm(POT_R_NEUTRAL - raw, POT_R_DEADBAND, POT_R_FWD_RANGE);
+  if (raw > rev) return -scaleRpm(raw - POT_R_NEUTRAL, POT_R_DEADBAND, POT_R_REV_RANGE);
+  return 0;
+}
+
+// Left handle (A1): forward = increasing ADC.
+int16_t potToRpmL(int raw, int16_t current) {
+  const int fwd = (current > 0) ? (POT_L_NEUTRAL + POT_L_DEADBAND - 3)
+                                : (POT_L_NEUTRAL + POT_L_DEADBAND);
+  const int rev = (current < 0) ? (POT_L_NEUTRAL - POT_L_DEADBAND + 3)
+                                : (POT_L_NEUTRAL - POT_L_DEADBAND);
+  if (raw > fwd) return  scaleRpm(raw - POT_L_NEUTRAL, POT_L_DEADBAND, POT_L_FWD_RANGE);
+  if (raw < rev) return -scaleRpm(POT_L_NEUTRAL - raw, POT_L_DEADBAND, POT_L_REV_RANGE);
   return 0;
 }
 
@@ -144,6 +161,14 @@ void requestAll(bool run, int16_t rpm) {
   }
 }
 
+void requestWheel(InverterRole role, bool run, int16_t rpm) {
+  for (uint8_t k = 0; k < tm4Bus.count(); k++) {
+    const InverterConfig& cfg = tm4Bus.inverter(k).config();
+    if (cfg.role == role)
+      tm4Bus.inverter(k).request(run, rpm * cfg.direction);
+  }
+}
+
 void handleCommand(const char* cmd, uint32_t now) {
   if (strcmp(cmd, "s") == 0) {
     tm4Bus.setPowerRequest(true);
@@ -155,30 +180,48 @@ void handleCommand(const char* cmd, uint32_t now) {
       Serial.println("Start streaming with 's' first.");
     } else {
       potControl = !potControl;
-      potFiltered = -1.0f;
+      potFilteredR = potFilteredL = -1.0f;
       if (potControl) {
-        Serial.print("Pot control ON — left handle drives both wheels, max ");
+        Serial.print("Pot control ON — left handle → left wheel, right handle → right wheel, max ");
         Serial.print(POT_MAX_RPM);
         Serial.println(" rpm. 'p' or 'q' to stop.");
       } else {
         requestAll(false, 0);
-        lastPotRpm = 0;
+        lastPotRpmR = lastPotRpmL = 0;
         Serial.println("Pot control OFF.");
       }
     }
+  } else if (strcmp(cmd, "b") == 0) {
+    if (!tm4Bus.transmitting()) { Serial.println("Start streaming with 's' first."); }
+    else {
+      potControl = false;
+      requestWheel(InverterRole::DECK, true, TM4_DECK_RPM);
+      Serial.print("Blade ON at "); Serial.print(TM4_DECK_RPM); Serial.println(" rpm. 'B' to stop.");
+    }
+  } else if (strcmp(cmd, "B") == 0) {
+    requestWheel(InverterRole::DECK, false, 0);
+    Serial.println("Blade OFF.");
   } else if (strcmp(cmd, "x") == 0) {
     potControl = false;
-    lastPotRpm = 0;
+    lastPotRpmR = lastPotRpmL = 0;
     requestAll(false, 0);
+    for (uint8_t k = 0; k < tm4Bus.count(); k++)
+      if (tm4Bus.inverter(k).config().role == InverterRole::DECK)
+        tm4Bus.inverter(k).request(false, 0);
     Serial.println("Motor stop requested.");
   } else if (strcmp(cmd, "q") == 0) {
     potControl = false;
-    lastPotRpm = 0;
+    lastPotRpmR = lastPotRpmL = 0;
     tm4Bus.setTransmit(false, now);
     Serial.println("Streaming stopped; inverters will time out their RPDOs.");
+  } else if (strcmp(cmd, "i") == 0) {
+    // NMT Reset Communication to INV1 (node 2) only — stream keeps running so
+    // contactor stays closed and INV1 can advance to mains=6 for commissioning.
+    tm4Bus.resetNode(0x02);
+    Serial.println("NMT reset sent to INV1 (node 2). Commission spin sensor in SmartView now.");
   } else if (strcmp(cmd, "r") == 0) {
     potControl = false;
-    lastPotRpm = 0;
+    lastPotRpmR = lastPotRpmL = 0;
     requestAll(false, 0);
     Serial.println("Sending CAN alarm reset to all present inverters (200 ms)...");
     tm4Bus.resetAll();
@@ -245,30 +288,45 @@ void report(uint32_t now) {
     Serial.println(tm4Bus.txErrors());
   }
 
-  // Handle position (4-sample average)
-  int potSum = 0;
-  for (int i = 0; i < 4; i++) potSum += analogRead(A0);
-  const int raw = potSum >> 2;
-  const char* dir;
-  int pct = 0;
-  if (raw < POT_NEUTRAL - POT_DEADBAND) {
-    dir = "FORWARD";
-    pct = min(100, (POT_NEUTRAL - raw) * 100 / max(1, POT_FWD_RANGE));
-  } else if (raw > POT_NEUTRAL + POT_DEADBAND) {
-    dir = "REVERSE";
-    pct = min(100, (raw - POT_NEUTRAL) * 100 / max(1, POT_REV_RANGE));
-  } else {
-    dir = "NEUTRAL";
-  }
-  Serial.print("handle=");
-  Serial.print(raw);
-  Serial.print(" (");
-  Serial.print(dir);
-  if (pct > 0) { Serial.print(" "); Serial.print(pct); Serial.print("%)"); }
+  // Handle positions (4-sample average). A0=right handle, A1=left handle.
+  int sumA0 = 0, sumA1 = 0;
+  for (int i = 0; i < 4; i++) { sumA0 += analogRead(A0); sumA1 += analogRead(A1); }
+  const int rrawR = sumA0 >> 2;  // right handle (A0): fwd = decreasing
+  const int rrawL = sumA1 >> 2;  // left  handle (A1): fwd = increasing
+  // Right handle direction label
+  const char* dirR;
+  int pctR = 0;
+  if (rrawR < POT_R_NEUTRAL - POT_R_DEADBAND) {
+    dirR = "FWD";
+    pctR = min(100, (POT_R_NEUTRAL - rrawR) * 100 / max(1, POT_R_FWD_RANGE));
+  } else if (rrawR > POT_R_NEUTRAL + POT_R_DEADBAND) {
+    dirR = "REV";
+    pctR = min(100, (rrawR - POT_R_NEUTRAL) * 100 / max(1, POT_R_REV_RANGE));
+  } else { dirR = "NEUTRAL"; }
+  // Left handle direction label
+  const char* dirL;
+  int pctL = 0;
+  if (rrawL > POT_L_NEUTRAL + POT_L_DEADBAND) {
+    dirL = "FWD";
+    pctL = min(100, (rrawL - POT_L_NEUTRAL) * 100 / max(1, POT_L_FWD_RANGE));
+  } else if (rrawL < POT_L_NEUTRAL - POT_L_DEADBAND) {
+    dirL = "REV";
+    pctL = min(100, (POT_L_NEUTRAL - rrawL) * 100 / max(1, POT_L_REV_RANGE));
+  } else { dirL = "NEUTRAL"; }
+
+  Serial.print("handleR(A0)="); Serial.print(rrawR);
+  Serial.print("("); Serial.print(dirR);
+  if (pctR > 0) { Serial.print(" "); Serial.print(pctR); Serial.print("%)"); }
+  else Serial.print(")");
+  Serial.print("  handleL(A1)="); Serial.print(rrawL);
+  Serial.print("("); Serial.print(dirL);
+  if (pctL > 0) { Serial.print(" "); Serial.print(pctL); Serial.print("%)"); }
   else Serial.print(")");
   if (potControl) {
-    Serial.print("  cmd_rpm=");
-    Serial.print(lastPotRpm);
+    Serial.print("  cmd_rpmL=");
+    Serial.print(lastPotRpmL);
+    Serial.print("  cmd_rpmR=");
+    Serial.print(lastPotRpmR);
   }
   Serial.println();
 }
@@ -294,31 +352,47 @@ void loop() {
   const uint32_t now = millis();
   tm4Bus.update(now);
 
-  // Pot-controlled drive: 8-sample average, low-pass filter, hysteresis
+  // Dual-handle pot control: right handle (A0) → right wheel, left handle (A1) → left wheel.
   if (potControl && tm4Bus.transmitting() && now - lastPotSampleMs >= POT_SAMPLE_MS) {
     lastPotSampleMs = now;
-    int potSum = 0;
-    for (int i = 0; i < 8; i++) potSum += analogRead(A0);
-    const float raw = potSum / 8.0f;
-    potFiltered = potFiltered < 0.0f ? raw : potFiltered + POT_FILTER_ALPHA * (raw - potFiltered);
-    int16_t rpm = potToRpm((int)lroundf(potFiltered), lastPotRpm);
-    if (rpm == 0 && lastPotRpm != 0) {
-      if (potZeroSinceMs == 0) potZeroSinceMs = now;
-      if (now - potZeroSinceMs < POT_STOP_DEBOUNCE_MS) rpm = lastPotRpm;
-    } else {
-      potZeroSinceMs = 0;
+
+    // Right handle (A0) → INV4 (right wheel, forward = decreasing ADC)
+    int sumR = 0;
+    for (int i = 0; i < 8; i++) sumR += analogRead(A0);
+    const float rawR = sumR / 8.0f;
+    potFilteredR = potFilteredR < 0.0f ? rawR : potFilteredR + POT_FILTER_ALPHA * (rawR - potFilteredR);
+    int16_t rpmR = potToRpmR((int)lroundf(potFilteredR), lastPotRpmR);
+    if (rpmR == 0 && lastPotRpmR != 0) {
+      if (potZeroSinceMsR == 0) potZeroSinceMsR = now;
+      if (now - potZeroSinceMsR < POT_STOP_DEBOUNCE_MS) rpmR = lastPotRpmR;
+    } else { potZeroSinceMsR = 0; }
+    if (rpmR != lastPotRpmR) {
+      requestWheel(InverterRole::DRIVE_RIGHT, rpmR != 0, rpmR);
+      lastPotRpmR = rpmR;
     }
-    if (rpm != lastPotRpm) {
-      requestAll(rpm != 0, rpm);
-      lastPotRpm = rpm;
+
+    // Left handle (A1) → INV3 (left wheel, forward = increasing ADC)
+    int sumL = 0;
+    for (int i = 0; i < 8; i++) sumL += analogRead(A1);
+    const float rawL = sumL / 8.0f;
+    potFilteredL = potFilteredL < 0.0f ? rawL : potFilteredL + POT_FILTER_ALPHA * (rawL - potFilteredL);
+    int16_t rpmL = potToRpmL((int)lroundf(potFilteredL), lastPotRpmL);
+    if (rpmL == 0 && lastPotRpmL != 0) {
+      if (potZeroSinceMsL == 0) potZeroSinceMsL = now;
+      if (now - potZeroSinceMsL < POT_STOP_DEBOUNCE_MS) rpmL = lastPotRpmL;
+    } else { potZeroSinceMsL = 0; }
+    if (rpmL != lastPotRpmL) {
+      requestWheel(InverterRole::DRIVE_LEFT, rpmL != 0, rpmL);
+      lastPotRpmL = rpmL;
     }
   }
 
   if (fastPot && now - lastFastPotMs >= 100) {
     lastFastPotMs = now;
-    int sum = 0;
-    for (int i = 0; i < 4; i++) sum += analogRead(A0);
-    Serial.println(sum >> 2);
+    int sumL = 0, sumR = 0;
+    for (int i = 0; i < 4; i++) { sumL += analogRead(A0); sumR += analogRead(A1); }
+    Serial.print("R(A0)="); Serial.print(sumL >> 2);
+    Serial.print(" L(A1)="); Serial.println(sumR >> 2);
   }
 
   while (Serial.available()) {
