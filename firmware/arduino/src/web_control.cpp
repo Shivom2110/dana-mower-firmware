@@ -3,8 +3,9 @@
 // full controller and bench tool use.
 //
 // Like the bench tool, this env ignores the handles, ignition, deck switch,
-// and E-stop input. The physical E-stop must still cut inverter power. The
-// deck (blade) inverters are never run from the website.
+// and E-stop input. The physical E-stop must still cut inverter power.
+// The deck (blade) inverters run only on /blade?on=1 and only while the
+// website keeps sending /blade?keep=1 (dead-man, WEB_DECK_TIMEOUT_MS).
 //
 // HTTP API (all GET, CORS open, JSON replies):
 //   /status            telemetry for every configured inverter
@@ -13,6 +14,12 @@
 //                      repeated within WEB_COMMAND_TIMEOUT_MS or the wheels stop
 //   /stop              ramp wheels to 0 and stop gracefully, stay armed
 //   /disarm            motors off immediately, request return to Startup
+//                      (wheels AND blades)
+//   /blade?on=1        blades ON at TM4_DECK_RPM; needs armed, healthy CAN and
+//                      every deck inverter present. Never repeated by the site.
+//   /blade?keep=1      keep-alive while the blades run; never starts them.
+//                      Missing for WEB_DECK_TIMEOUT_MS -> blades off.
+//   /blade?on=0        blades off. /stop does NOT touch the blades.
 //
 // Timing: the Wi-Fi stack and socket calls can stall loop() for hundreds of
 // ms, which made the inverter drop SYNC/RPDOs (Fault 74, CO Synchro Lost).
@@ -49,6 +56,8 @@ float targetLeft = 0.0f;
 float targetRight = 0.0f;
 uint32_t lastDriveMs = 0;
 bool driveFresh = false;
+bool deckOn = false;          // blades requested by the website
+uint32_t lastDeckMs = 0;      // last /blade on or keep-alive
 const char* lastError = "";
 SlewRateLimiter leftLimiter(WEB_SLEW_PER_SEC);
 SlewRateLimiter rightLimiter(WEB_SLEW_PER_SEC);
@@ -98,6 +107,7 @@ void clearDrive() {
 
 void disarm(const char* why) {
   armed = false;
+  deckOn = false;
   clearDrive();
   leftLimiter.reset();
   rightLimiter.reset();
@@ -118,6 +128,11 @@ void control(uint32_t now, float dt) {
     clearDrive();
     lastError = "command timeout";
   }
+  // Blade dead-man: the website must keep the blades alive.
+  if (deckOn && now - lastDeckMs > WEB_DECK_TIMEOUT_MS) {
+    deckOn = false;
+    lastError = "blade keep-alive timeout - blades off";
+  }
 
   wheelLeft = leftLimiter.step(armed ? targetLeft : 0.0f, dt);
   wheelRight = rightLimiter.step(armed ? targetRight : 0.0f, dt);
@@ -132,7 +147,7 @@ void control(uint32_t now, float dt) {
     const InverterConfig& cfg = inv.config();
     switch (cfg.role) {
       case InverterRole::DECK:
-        inv.request(false, 0);
+        inv.request(armed && deckOn, toRpm(1.0f, TM4_DECK_RPM, cfg.direction));
         break;
       case InverterRole::DRIVE_LEFT:
         inv.request(run, toRpm(wheelLeft, TM4_DRIVE_MAX_RPM, cfg.direction));
@@ -165,6 +180,32 @@ void canTask() {
 }
 
 // Reads "key=<float>" from a query string; false if missing or malformed.
+// True if the query contains exactly "key=value" as one parameter.
+bool queryIs(const char* query, const char* key, const char* value) {
+  const size_t keyLen = strlen(key), valLen = strlen(value);
+  for (const char* p = query; p && *p;) {
+    if (strncmp(p, key, keyLen) == 0 && p[keyLen] == '=' &&
+        strncmp(p + keyLen + 1, value, valLen) == 0 &&
+        (p[keyLen + 1 + valLen] == '\0' || p[keyLen + 1 + valLen] == '&'))
+      return true;
+    p = strchr(p, '&');
+    if (p) p++;
+  }
+  return false;
+}
+
+// Every deck inverter in tm4_config.h must be present before blades start.
+bool allDeckPresent() {
+  bool any = false;
+  for (uint8_t k = 0; k < tm4Bus.count(); k++) {
+    const InverterConfig& cfg = tm4Bus.inverter(k).config();
+    if (cfg.role != InverterRole::DECK) continue;
+    if (!cfg.present) return false;
+    any = true;
+  }
+  return any;
+}
+
 bool queryFloat(const char* query, const char* key, float& out) {
   const size_t keyLen = strlen(key);
   for (const char* p = query; p && *p;) {
@@ -204,6 +245,12 @@ void appendStatus(String& s, uint32_t now) {
   s += String(wheelLeft, 3);
   s += ",\"cmdRight\":";
   s += String(wheelRight, 3);
+  s += ",\"deckOn\":";
+  s += deckOn ? "true" : "false";
+  s += ",\"deckRpm\":";
+  s += TM4_DECK_RPM;
+  s += ",\"deckTimeoutMs\":";
+  s += WEB_DECK_TIMEOUT_MS;
   s += ",\"error\":\"";
   s += lastError;
   s += "\",\"inverters\":[";
@@ -294,6 +341,28 @@ int handleRequest(char* line, uint32_t now, const char*& reason, String& body) {
       driveFresh = true;
       lastError = "";
     }
+  } else if (strcmp(path, "/blade") == 0) {
+    if (queryIs(query, "on", "1")) {
+      if (!armed) {
+        lastError = "blade: not armed";
+      } else if (!tm4Bus.healthy()) {
+        lastError = "blade: CAN not healthy";
+      } else if (!allDeckPresent()) {
+        lastError = "blade: deck inverter not present";
+      } else {
+        deckOn = true;
+        lastDeckMs = now;
+        lastError = "";
+      }
+    } else if (queryIs(query, "keep", "1")) {
+      if (deckOn) lastDeckMs = now;   // refresh only; never starts the blades
+    } else if (queryIs(query, "on", "0")) {
+      deckOn = false;
+    } else {
+      reason = "Bad Request";
+      body = "{\"error\":\"blade needs on=1, on=0 or keep=1\"}";
+      return 400;
+    }
   } else if (strcmp(path, "/status") != 0 && strcmp(path, "/") != 0) {
     reason = "Not Found";
     body = "{\"error\":\"unknown path\"}";
@@ -381,6 +450,8 @@ void report(uint32_t now) {
   s += tm4Bus.txErrors();
   s += " can_max_gap_ms=";
   s += lastMaxGapMs;
+  s += " deck=";
+  s += deckOn;
   s += " cmd L=";
   s += String(wheelLeft, 2);
   s += " R=";

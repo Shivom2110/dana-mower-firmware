@@ -45,6 +45,11 @@ static constexpr uint32_t WEB_STA_RETRY_MS = 10000;
 // 0 rpm and stop (brake engages through the inverter).
 static constexpr uint32_t WEB_COMMAND_TIMEOUT_MS = 500;
 
+// Blade dead-man: while the blades run, the website sends /blade?keep=1 every
+// 300 ms. If none arrives for this long (Wi-Fi drop, browser closed, tab
+// asleep), the blades are switched off and are NOT restarted automatically.
+static constexpr uint32_t WEB_DECK_TIMEOUT_MS = 1500;
+
 // An HTTP client that has not sent a complete request by then is dropped,
 // so one slow connection cannot hold the server.
 static constexpr uint32_t WEB_CLIENT_TIMEOUT_MS = 300;
