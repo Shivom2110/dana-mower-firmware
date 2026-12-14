@@ -64,7 +64,7 @@ static constexpr uint16_t TM4_BATT_CHARGE_LIMIT_A    = 1;   // 1A not 0: inverte
 static constexpr float    TM4_TORQUE_LIMIT_PCT        = 50.0f;
 static constexpr float    TM4_DROOP_PCT               = 25.0f;  // limits regen torque during deceleration, prevents bus voltage spikes
 
-static constexpr int16_t  TM4_DECK_RPM                = 200;
+static constexpr int16_t  TM4_DECK_RPM                = 5000;
 static constexpr int16_t  TM4_DRIVE_MAX_RPM            = 200;
 
 static constexpr uint32_t TM4_PWM_CONFIRM_TIMEOUT_MS  = 10000;
