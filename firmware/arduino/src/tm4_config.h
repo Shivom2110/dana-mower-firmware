@@ -42,7 +42,17 @@ static constexpr uint8_t TM4_INVERTER_COUNT =
 // RPDO period 10 ms, 1 ms stagger between frames. Inverters fault if RPDO
 // is missing for 100 ms. Note: 4 inverters × 4 RPDOs at 250 kbit/s ≈ 85% bus
 // load at 10 ms — raise to 20 ms if adding more nodes.
+// The Wi-Fi env (giga_r1_m7_web) services CAN from a thread that wakes every
+// 1-2 ms, so frames due in the meantime go out in a burst. With all 4
+// inverters at 10 ms that burst overflowed the CAN TX queue (~10% of frames
+// dropped -> Fault 74 / RPDO loss). That env builds with
+// -DTM4_RPDO_PERIOD_MS_OVERRIDE=20 (still 5x inside the 100 ms RPDO timeout).
+// Other envs are unchanged.
+#ifdef TM4_RPDO_PERIOD_MS_OVERRIDE
+static constexpr uint32_t TM4_RPDO_PERIOD_MS  = TM4_RPDO_PERIOD_MS_OVERRIDE;
+#else
 static constexpr uint32_t TM4_RPDO_PERIOD_MS  = 10;
+#endif
 static constexpr uint32_t TM4_RPDO_STAGGER_MS = 1;
 // CANopen SYNC (COB-ID 0x080). Missing SYNC raises Fault 74 (CO Synchro Lost).
 static constexpr uint32_t TM4_SYNC_PERIOD_MS  = 10;
